@@ -1,0 +1,9 @@
+{
+  "name": "fantasy-hoops",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "data": "node fetch-data.mjs",
+    "test": "node --test"
+  }
+}
