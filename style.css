@@ -17,6 +17,10 @@ nav a{display:grid;place-items:center;min-height:56px;color:var(--soft);text-dec
 nav a[aria-current]{color:var(--key);border-color:var(--ball)}
 main:focus{outline:none}:focus-visible{outline:3px solid var(--ball);outline-offset:2px}
 
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}.seg button{padding:0 8px;background:var(--panel);color:var(--ink)}.seg button[aria-pressed=true]{background:var(--field);color:#fff}
+.hits button{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;padding:10px 0;background:none;color:inherit;border-radius:0;border-bottom:1px solid var(--line)}
+.hits small{display:block;font-weight:400;color:var(--soft)}.hits .num{font-size:22px}
+
 /* Scoreboard */
 .board{position:relative;background:var(--field);color:#fff;margin-inline:calc(50% - 50vw);overflow:hidden}
 .board svg.court{position:absolute;inset:0;width:100%;height:100%;opacity:.26}

@@ -245,8 +245,9 @@ export function buildAdvice(D, M) {
   const size = league.roster_positions.length;
   const active = r => (r.players || []).filter(id => !(r.reserve || []).includes(id));
   const item = id => ({ id, pos: players[id]?.pos || [], v: M.ros[id] || 0 });
-  const healthy = ids => ids.filter(id => players[id] && !isOut(players[id]) && M.ros[id] > 0);
-  const strength = ids => bestLineup(healthy(ids).map(item), slots);
+  // count: hurt players to value as if healthy, because you're shopping for or with them.
+  const healthy = (ids, count) => ids.filter(id => players[id] && (!isOut(players[id]) || count?.has(id)) && M.ros[id] > 0);
+  const strength = (ids, count) => bestLineup(healthy(ids, count).map(item), slots);
   const taken = new Set(D.rosters.flatMap(r => r.players || []));
   const free = Object.keys(players)
     .filter(id => !taken.has(id) && players[id].team && !isOut(players[id]) && M.ros[id] > 0)
@@ -259,17 +260,18 @@ export function buildAdvice(D, M) {
     for (const f of free) { if (out.length >= Math.min(target, size)) break; out.push(f); added.push(f); }
     return { ids: out, dropped, added };
   }
-  function side(roster, give, get) {
-    const now = active(roster);
+  function side(roster, give, get, count) {
+    // A player traded out of the IR slot is part of the deal too.
+    const now = [...new Set([...active(roster), ...give])];
     const kept = now.filter(id => !give.includes(id));
     const s = settle([...kept, ...get], now.length);
-    let before = strength(now);
+    let before = strength(now, count);
     // Don't credit the trade with a pickup this team could make anyway.
     if (s.added.length) {
       const w = [...now].sort((a, b) => (M.ros[a] || 0) - (M.ros[b] || 0)).slice(0, s.added.length);
-      before = Math.max(before, strength([...now.filter(id => !w.includes(id)), ...s.added]));
+      before = Math.max(before, strength([...now.filter(id => !w.includes(id)), ...s.added], count));
     }
-    const after = strength(s.ids);
+    const after = strength(s.ids, count);
     return { before, after, gain: after - before, dropped: s.dropped, added: s.added };
   }
   const evalTrade = (me, them, give, get) => ({ give, get, them, mine: side(me, give, get), theirs: side(them, get, give) });
@@ -317,6 +319,58 @@ export function buildAdvice(D, M) {
     return out;
   }
 
+  // Trade finder. Shop your own players (give), or go after someone else's (get).
+  async function findOffers(me, { give = [], get = [], want = '' }, pause = async () => {}) {
+    const count = new Set([...give, ...get]);
+    const V = id => M.ros[id] || 0, sum = a => a.reduce((t, id) => t + V(id), 0);
+    // The chosen players, plus every way of filling up to 2 spots from the rest.
+    const combos = (fixed, pool) => {
+      const rest = pool.filter(x => !fixed.includes(x)), out = fixed.length ? [fixed] : [];
+      if (fixed.length < 2) rest.forEach((x, i) => {
+        out.push([...fixed, x]);
+        if (!fixed.length) rest.slice(i + 1).forEach(y => out.push([x, y]));
+      });
+      return out;
+    };
+    const mine = healthy(active(me), count), hunting = get.length > 0, found = [];
+    let i = 0;
+    for (const them of D.rosters) {
+      if (them.roster_id === me.roster_id) continue;
+      if (hunting && !get.every(id => (them.players || []).includes(id))) continue;
+      const gives = combos(give, mine), gets = combos(get, healthy(active(them), count));
+      const cands = [];
+      for (const g of gives) for (const h of gets) {
+        if (want && !h.some(id => players[id].pos.includes(want))) continue;
+        // Compare best player to best player too, so nobody offers two spare parts for a star.
+        const top = a => Math.max(...a.map(V));
+        const d = Math.abs(top(g) - top(h)) + 0.25 * Math.abs(sum(g) - sum(h));
+        cands.push({ them, give: g, get: h, d });
+      }
+      cands.sort((a, b) => a.d - b.d);
+      const ok = [];
+      for (const c of cands.slice(0, hunting ? 1200 : 260)) {
+        if (++i % 40 === 0) await pause();
+        const m = side(me, c.give, c.get, count);
+        if (m.gain < (hunting ? -4 : -2)) continue;
+        const t = side(them, c.get, c.give, count);
+        if (t.gain < -1.5) continue;
+        ok.push({ ...c, mine: m, theirs: t, fair: t.gain >= 0.3 });
+      }
+      const rate = o => o.mine.gain + 0.5 * Math.min(o.theirs.gain, 2) - 0.3 * (o.give.length + o.get.length);
+      ok.sort((a, b) => rate(b) - rate(a));
+      if (!hunting) { if (ok[0]) found.push({ ...ok[0], rate: rate(ok[0]) }); continue; }
+      const seen = {};
+      for (const o of ok) {
+        const extra = [...o.give, ...o.get.filter(x => !get.includes(x))];
+        if (extra.some(x => (seen[x] || 0) >= 2)) continue;
+        extra.forEach(x => seen[x] = (seen[x] || 0) + 1);
+        found.push({ ...o, rate: rate(o) });
+        if (found.length === 8) break;
+      }
+    }
+    return found.sort((a, b) => b.rate - a.rate);
+  }
+
   function findWaivers(me, week) {
     const now = active(me), base = strength(now);
     const openSpot = now.length < size;
@@ -361,7 +415,7 @@ export function buildAdvice(D, M) {
       sit: starters.filter(id => info[id] && !picks.includes(id)),
     };
   }
-  return { slots, size, free, active, strength, evalTrade, findTrades, findWaivers, lineup };
+  return { slots, size, free, active, strength, evalTrade, findTrades, findOffers, findWaivers, lineup };
 }
 
 export function standings(rosters) {

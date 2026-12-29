@@ -11,6 +11,7 @@ const V1 = 'https://api.sleeper.app/v1';
 let D, M, A, me, week, live = false, trades = null, tradeRun = 0;
 const pickState = { team: null, give: new Set(), get: new Set() };
 let histWeek = null;
+const finder = { mode: 'shop', a: '', b: '', want: '', target: '', results: null, busy: false, run: 0 };
 
 /* ---------- data ---------- */
 async function getJson(url, ms = 8000) {
@@ -38,7 +39,7 @@ async function goLive() {
     D.matchups[D.week] = m.map(x => ({ ...x, points: x.custom_points ?? x.points }));
     D.transactions[D.week] = t.filter(x => x.status === 'complete').map(x => ({ ...x, picks: x.draft_picks?.length || 0 }));
     live = true;
-    setup(); render(); runTrades();
+    setup(); render(); runTrades(); runFinder();
   } catch { /* the saved copy still works */ }
   freshness();
 }
@@ -197,16 +198,66 @@ function ideasHtml() {
   if (week > (D.league.settings?.trade_deadline || 99)) return '<div class="note"><p>The trade deadline has passed.</p></div>';
   if (!trades) return '<p class="soft">Checking trades with every team…</p>';
   if (!trades.length) return '<div class="note"><p>No trade right now improves both starting lineups. Try your own below.</p></div>';
-  return `<ul class="list">${trades.map((t, i) => `<li><div class="move"><h3>With ${teamName(t.them.roster_id)}</h3><div class="num up">${plus(t.mine.gain)}<small>you, a week</small></div></div>
+  return tradeList(trades, 'ideas');
+}
+function tradeList(all, src) {
+  return `<ul class="list">${all.map((t, i) => `<li><div class="move"><h3>With ${teamName(t.them.roster_id)}</h3><div class="num ${t.mine.gain >= 0 ? 'up' : 'down'}">${plus(t.mine.gain)}<small>you, a week</small></div></div>
     <div class="two"><div><p class="lbl">You give</p>${t.give.map(id => row(id, `<div class="num">${f1(M.ros[id])}</div>`)).join('')}</div>
     <div><p class="lbl">You get</p>${t.get.map(id => row(id, `<div class="num">${f1(M.ros[id])}</div>`)).join('')}</div></div>
-    <p class="why">Their lineup gains ${f1(t.theirs.gain)} a week, so they have a reason to say yes.${extra(t.mine) ? ` You’d also ${extra(t.mine)}.` : ''}</p>
-    <button class="quiet" data-load="${i}">Open in the builder</button></li>`).join('')}</ul>`;
+    <p class="why">${t.theirs.gain >= 0.3 ? `<b>Good for ${t.mine.gain >= 0.3 ? 'both teams' : 'them'}.</b> Their lineup gains ${f1(t.theirs.gain)} a week.` : `<b>Might take convincing.</b> Their lineup ${t.theirs.gain > -0.05 ? 'stays about even' : `loses ${f1(-t.theirs.gain)} a week`}.`}${extra(t.mine) ? ` You’d also ${extra(t.mine)}.` : ''}</p>
+    <button class="quiet" data-load="${i}" data-src="${src}">Open in the builder</button></li>`).join('')}</ul>`;
 }
+const rostered = () => D.rosters.filter(r => r !== me).flatMap(r => (r.players || []).map(id => ({ id, r })));
+function finderHtml() {
+  const F = finder, shop = F.mode === 'shop';
+  const mine = [...(me.players || [])].sort((x, y) => (M.ros[y] || 0) - (M.ros[x] || 0));
+  const opts = (sel, skip, first) => `<option value="">${first}</option>` + mine.filter(id => id !== skip).map(id => `<option value="${esc(id)}"${id === sel ? ' selected' : ''}>${nm(id)}${P(id).inj ? ` (${esc(P(id).inj)})` : ''}</option>`).join('');
+  const own = rostered().find(x => x.id === F.target);
+  return `<div class="seg" role="group" aria-label="Trade finder type"><button data-mode="shop" aria-pressed="${shop}">Trade away my player</button><button data-mode="hunt" aria-pressed="${!shop}">Go get a player</button></div>
+    ${shop ? `<div class="two"><div><label class="lbl" for="fa">Player to trade</label><select id="fa">${opts(F.a, F.b, 'Choose a player')}</select></div>
+      <div><label class="lbl" for="fb">Add a second (optional)</label><select id="fb">${opts(F.b, F.a, 'No one')}</select></div>
+      <div><label class="lbl" for="fw">What you want back</label><select id="fw"><option value="">Best player I can get</option>${[['PG', 'Point guard'], ['SG', 'Shooting guard'], ['SF', 'Small forward'], ['PF', 'Power forward'], ['C', 'Centre']].map(([v, n]) => `<option value="${v}"${F.want === v ? ' selected' : ''}>${n}</option>`).join('')}</select></div></div>`
+    : own ? `<div style="margin-top:12px">${row(F.target, `<div class="num">${f1(M.ros[F.target] || 0)}</div>`, `On ${teamName(own.r.roster_id)}`)}<button class="quiet" data-clear>Choose someone else</button></div>`
+    : `<label class="lbl" for="ft" style="margin-top:14px">Who do you want?</label><input type="search" id="ft" placeholder="Player, team or position" autocomplete="off"><div id="hits">${hitsHtml('')}</div>`}
+    <div id="offers" role="status">${offersHtml()}</div>`;
+}
+function hitsHtml(q) {
+  q = q.trim().toLowerCase();
+  const hits = rostered().filter(({ id, r }) => { const p = P(id); return !q || p.name.toLowerCase().includes(q) || (p.team || '').toLowerCase() === q || p.pos.some(x => x.toLowerCase() === q) || teamName(r.roster_id).toLowerCase().includes(q); })
+    .sort((x, y) => (M.ros[y.id] || 0) - (M.ros[x.id] || 0)).slice(0, 8);
+  return hits.length ? `<div class="hits">${hits.map(({ id, r }) => `<button data-target="${esc(id)}"><span>${nm(id)}${tag(id)}<small>${esc(P(id).pos.join('/'))}, on ${teamName(r.roster_id)}</small></span><b class="num">${f1(M.ros[id] || 0)}</b></button>`).join('')}</div>` : '<p class="soft" style="padding-top:12px">No one on another team matches that.</p>';
+}
+function offersHtml() {
+  const F = finder, ids = F.mode === 'shop' ? [F.a, F.b].filter(Boolean) : [F.target].filter(Boolean);
+  if (!ids.length) return '';
+  if (F.busy || !F.results) return '<p class="soft" style="padding-top:14px">Checking every deal…</p>';
+  const hurt = ids.filter(id => isOut(P(id)));
+  const warn = hurt.length ? `<div class="note"><p>${list(hurt.map(nm))} ${hurt.length > 1 ? 'are' : 'is'} out. These deals count ${hurt.length > 1 ? 'them' : 'him'} at full health, which is a guess, so check when ${hurt.length > 1 ? 'they’re' : 'he’s'} due back.</p></div>` : '';
+  if (!F.results.length) return warn + `<div class="note"><p>${F.mode === 'shop' ? 'No fair offer turned up. Try a different position, or add a second player.' : 'Nothing you have gets him without hurting one team too much. You can still try a deal in the builder below.'}</p></div>`;
+  return warn + `<h3 style="margin:18px 0 10px">${F.results.length} ${F.results.length > 1 ? 'deals' : 'deal'}, best for you first</h3>` + tradeList(F.results, 'finder');
+}
+async function runFinder() {
+  const F = finder, run = ++F.run;
+  const q = F.mode === 'shop' ? { give: [F.a, F.b].filter(Boolean), want: F.want } : { get: [F.target].filter(Boolean) };
+  const show = () => { const o = $('#offers'); if (o) o.innerHTML = offersHtml(); };
+  F.results = null;
+  if (!q.give?.length && !q.get?.length) { F.busy = false; return show(); }
+  F.busy = true; show();
+  let last = performance.now();
+  await new Promise(r => setTimeout(r, 30));
+  const res = await A.findOffers(me, q, async () => {
+    if (performance.now() - last > 24) { await new Promise(r => setTimeout(r)); last = performance.now(); }
+  });
+  if (run !== F.run) return;
+  F.results = res; F.busy = false; show();
+}
+const drawFinder = () => { $('#finder').innerHTML = finderHtml(); };
 function tradesPage() {
   const others = D.rosters.filter(r => r !== me);
   pickState.team ??= others[0].roster_id;
-  return `<h1>Trades that help both teams</h1><p class="soft">Points are what each player gives you in a usual week. Players listed Out are left out of the maths.</p>
+  return `<h1>Trade finder</h1><p class="soft">Points are what each player gives you in a usual week.</p>
+    ${week > (D.league.settings?.trade_deadline || 99) ? '' : `<div id="finder">${finderHtml()}</div>`}
+    <h2>Suggested trades</h2><p class="soft">These help both starting lineups. Players listed Out are left out.</p>
     <div id="ideas">${ideasHtml()}</div>
     <h2 id="build">Build your own</h2><label class="lbl" for="team">Trade with</label>
     <select id="team">${others.map(r => `<option value="${r.roster_id}"${r.roster_id === pickState.team ? ' selected' : ''}>${teamName(r.roster_id)}</option>`).join('')}</select>
@@ -278,16 +329,24 @@ function render(moved = false) {
   if (moved) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
 addEventListener('hashchange', () => D && render(true));
-main.addEventListener('input', e => { if (e.target.id === 'q') $('#found').innerHTML = freeList(e.target.value); });
+main.addEventListener('input', e => { if (e.target.id === 'q') $('#found').innerHTML = freeList(e.target.value); if (e.target.id === 'ft') $('#hits').innerHTML = hitsHtml(e.target.value); });
 main.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'team') { pickState.team = +t.value; pickState.get.clear(); drawBuilder(); }
+  const field = { fa: 'a', fb: 'b', fw: 'want' }[t.id];
+  if (field) { finder[field] = t.value; if (field !== 'want') { drawFinder(); $('#' + t.id).focus(); } runFinder(); }
   if (t.id === 'wk') { histWeek = +t.value; $('#games').innerHTML = gamesHtml(); }
   if (t.dataset.side) { pickState[t.dataset.side][t.checked ? 'add' : 'delete'](t.value); verdict(); }
 });
 main.addEventListener('click', e => {
+  const c = e.target.closest('[data-mode],[data-target],[data-clear]');
+  if (c) {
+    if (c.dataset.mode) finder.mode = c.dataset.mode;
+    else finder.target = c.dataset.target || '';
+    drawFinder(); runFinder(); return;
+  }
   const b = e.target.closest('[data-load]'); if (!b) return;
-  const t = trades[b.dataset.load];
+  const t = (b.dataset.src === 'finder' ? finder.results : trades)[b.dataset.load];
   pickState.team = t.them.roster_id; pickState.give = new Set(t.give); pickState.get = new Set(t.get);
   $('#team').value = pickState.team; drawBuilder(); $('#build').scrollIntoView();
 });
